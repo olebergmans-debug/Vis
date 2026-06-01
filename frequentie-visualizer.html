@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Frequentie Visualizer</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{width:100%;height:100%;background:#050508;overflow:hidden;
+  font-family:-apple-system,BlinkMacSystemFont,sans-serif;touch-action:none}
+#canvas{position:fixed;top:0;left:0;width:100%;height:100%;display:block}
+#hud{position:fixed;top:0;left:0;right:0;display:flex;justify-content:space-between;
+  align-items:flex-start;padding:14px 16px 0;pointer-events:none;z-index:10}
+#title{font-size:10px;font-weight:600;letter-spacing:.18em;text-transform:uppercase;color:rgba(255,255,255,.25)}
+#stats{display:flex;gap:12px;font-size:9px;letter-spacing:.06em;color:rgba(255,255,255,.25);text-transform:uppercase}
+#stats span{display:flex;flex-direction:column;align-items:flex-end;gap:1px}
+#stats b{font-size:12px;font-weight:700;color:rgba(255,255,255,.65);letter-spacing:0}
+#mode-badge{position:fixed;bottom:36px;left:50%;transform:translateX(-50%);
+  font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:rgba(255,255,255,.28);z-index:10;pointer-events:none}
+#px-badge{position:fixed;bottom:54px;left:50%;transform:translateX(-50%);
+  font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:rgba(255,255,255,.2);z-index:10;pointer-events:none}
+.legend{position:fixed;bottom:14px;left:50%;transform:translateX(-50%);
+  display:flex;gap:14px;z-index:10;pointer-events:none}
+.legend-item{display:flex;align-items:center;gap:5px;font-size:9px;letter-spacing:.08em;
+  text-transform:uppercase;color:rgba(255,255,255,.28)}
+.dot{width:7px;height:7px;border-radius:50%;flex-shrink:0}
+#start-screen{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;
+  justify-content:center;z-index:200;
+  background:radial-gradient(ellipse at 50% 55%,rgba(100,90,255,.15) 0%,#050508 65%)}
+.logo{width:66px;height:66px;border-radius:18px;
+  background:linear-gradient(135deg,rgba(120,100,255,.25),rgba(0,200,255,.1));
+  border:1px solid rgba(120,100,255,.35);display:flex;align-items:center;
+  justify-content:center;margin-bottom:24px}
+.logo svg{width:30px;height:30px}
+#start-screen h1{font-size:26px;font-weight:700;color:#fff;letter-spacing:-.02em;
+  margin-bottom:10px;text-align:center}
+#start-screen p{font-size:13px;color:rgba(255,255,255,.4);margin-bottom:8px;
+  max-width:270px;text-align:center;line-height:1.6}
+#px-info{font-size:12px;color:rgba(255,255,255,.22);margin-bottom:30px;letter-spacing:.06em}
+#start-btn{background:#7b6cff;color:#fff;border:none;border-radius:14px;
+  padding:15px 42px;font-size:16px;font-weight:600;cursor:pointer;outline:none;
+  -webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none;
+  transition:opacity .15s,transform .12s;position:relative;z-index:201}
+#start-btn:active{opacity:.8;transform:scale(.96)}
+#err{margin-top:16px;font-size:12px;color:#ff6b6b;max-width:280px;text-align:center;
+  display:none;line-height:1.5}
+</style>
+</head>
+<body>
+<canvas id="canvas"></canvas>
+
+<div id="hud">
+  <div id="title">Freq · Visualizer</div>
+  <div id="stats">
+    <span><div>Dom. freq</div><b id="stat-freq">—</b></span>
+    <span><div>Volume</div><b id="stat-vol">—</b></span>
+    <span><div>Muziek</div><b id="stat-energy">—</b></span>
+  </div>
+</div>
+<div id="px-badge"></div>
+<div id="mode-badge">Waveform: —</div>
+<div class="legend">
+  <div class="legend-item"><div class="dot" style="background:#ff4d70"></div>Sinus</div>
+  <div class="legend-item"><div class="dot" style="background:#ffd166"></div>Zaagtand</div>
+  <div class="legend-item"><div class="dot" style="background:#06d6a0"></div>Blok</div>
+  <div class="legend-item"><div class="dot" style="background:#4fc3f7"></div>Ruis</div>
+  <div class="legend-item"><div class="dot" style="background:#c77dff"></div>Harmonisch</div>
+</div>
+
+<div id="start-screen">
+  <div class="logo">
+    <svg viewBox="0 0 30 30" fill="none"><path d="M3 15 Q7 5 11 15 Q15 25 19 15 Q23 5 27 15"
+      stroke="white" stroke-width="2" stroke-linecap="round" fill="none"/></svg>
+  </div>
+  <h1>Frequentie Visualizer</h1>
+  <p>Honderdduizenden pixels reageren live op elke frequentie.</p>
+  <div id="px-info">laden…</div>
+  <button id="start-btn" type="button">Activeer microfoon</button>
+  <div id="err"></div>
+</div>
+
+<script>
+// ── config ──
+var PS       = 2;      // pixel blokgrootte in px
+var FFT_SIZE = 4096;
+var SMOOTH   = 0.80;
+
+var WFC = {
+  sine:     {h:345,s:95}, sawtooth:{h:45,s:95},
+  square:   {h:160,s:90}, noise:   {h:200,s:85}, harmonic:{h:280,s:85}
+};
+
+// ── canvas ──
+var canvas = document.getElementById('canvas');
+var ctx    = canvas.getContext('2d');
+var cols,rows,brightness,targetB,cellH,cellS;
+
+function initGrid(){
+  canvas.width  = window.innerWidth;
+  canvas.height = window.innerHeight;
+  cols = Math.ceil(canvas.width  / PS);
+  rows = Math.ceil(canvas.height / PS);
+  var n = cols * rows;
+  brightness = new Float32Array(n);
+  targetB    = new Float32Array(n);
+  cellH      = new Float32Array(n);
+  cellS      = new Float32Array(n);
+  var txt = cols+'×'+rows+' = '+n.toLocaleString('nl-NL')+' pixels';
+  document.getElementById('px-info').textContent  = txt;
+  document.getElementById('px-badge').textContent = txt;
+}
+
+window.addEventListener('resize', initGrid);
+
+// init grid zodra DOM klaar is
+document.addEventListener('DOMContentLoaded', initGrid);
+// fallback als DOMContentLoaded al voorbij is
+if(document.readyState !== 'loading') initGrid();
+
+// ── audio state ──
+var audioCtx,analyser,freqData,timeData;
+var eHist = new Float32Array(90), ePtr=0, eSmooth=0;
+var release=0.06, frameN=0, running=false;
+var colB,colH,colS,colC;
+
+// ── knop ──
+var btn = document.getElementById('start-btn');
+var errDiv = document.getElementById('err');
+
+function showErr(msg){
+  errDiv.textContent = msg;
+  errDiv.style.display = 'block';
+  btn.textContent = 'Probeer opnieuw';
+  btn.style.background = '#e05';
+}
+
+function doStart(e){
+  if(e && e.preventDefault) e.preventDefault();
+  if(running) return;
+  btn.textContent = 'Verbinden…';
+  btn.disabled = true;
+
+  var AC = window.AudioContext || window.webkitAudioContext;
+  if(!AC){ showErr('Web Audio niet ondersteund. Gebruik Safari op iPad.'); return; }
+
+  // AudioContext aanmaken na user gesture (vereist op iOS)
+  try { audioCtx = new AC(); } catch(e){ showErr('AudioContext fout: '+e.message); return; }
+
+  if(audioCtx.state === 'suspended'){
+    audioCtx.resume().catch(function(){});
+  }
+
+  if(!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){
+    showErr('Microfoon API niet beschikbaar.\n\nDit werkt alleen als je het bestand lokaal opent in Safari, of host via HTTPS (bijv. GitHub Pages).\n\nZie instructies onderaan.');
+    btn.disabled = false;
+    return;
+  }
+
+  navigator.mediaDevices.getUserMedia({
+    audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false},
+    video:false
+  }).then(function(stream){
+    analyser = audioCtx.createAnalyser();
+    analyser.fftSize = FFT_SIZE;
+    analyser.smoothingTimeConstant = SMOOTH;
+    audioCtx.createMediaStreamSource(stream).connect(analyser);
+    freqData = new Uint8Array(analyser.frequencyBinCount);
+    timeData = new Uint8Array(FFT_SIZE);
+    document.getElementById('start-screen').style.display = 'none';
+    running = true;
+    requestAnimationFrame(loop);
+  }).catch(function(err){
+    var msg = 'Microfoon geweigerd.\n\n';
+    if(err.name === 'NotAllowedError'){
+      msg += 'Ga naar: Instellingen → Safari → Microfoon → Sta toe.\nLaad daarna de pagina opnieuw.';
+    } else if(err.name === 'NotFoundError'){
+      msg += 'Geen microfoon gevonden op dit apparaat.';
+    } else {
+      msg += err.name+': '+err.message;
+    }
+    showErr(msg);
+    btn.disabled = false;
+  });
+}
+
+btn.addEventListener('click',     doStart);
+btn.addEventListener('touchend',  doStart, {passive:false});
+btn.addEventListener('pointerup', doStart);
+
+// ── waveform detectie ──
+function detectWF(td){
+  var cross=0,flat=0,sq=0,prev=td[0],len=td.length;
+  for(var i=1;i<len;i++){
+    var v=td[i];
+    if((prev<128)!==(v<128)) cross++;
+    if(v>=245||v<=10) flat++;
+    var n=(v-128)/128; sq+=n*n; prev=v;
+  }
+  var rms=Math.sqrt(sq/len);
+  if(rms<0.015)    return 'silence';
+  if(flat/len>0.22)       return 'square';
+  if(cross/(len*.5)>0.55) return 'noise';
+  if(cross/(len*.5)>0.22) return 'sawtooth';
+  if(cross/(len*.5)>0.07) return 'harmonic';
+  return 'sine';
+}
+
+// ── energie ──
+function energy(f){
+  var s=0,l=f.length;
+  for(var i=0;i<l;i++){var n=f[i]/255;s+=n*n;}
+  return Math.sqrt(s/l);
+}
+function variance(){
+  var l=eHist.length,m=0;
+  for(var i=0;i<l;i++) m+=eHist[i]; m/=l;
+  var v=0;
+  for(var i=0;i<l;i++){var d=eHist[i]-m;v+=d*d;}
+  return v/l;
+}
+
+// ── freq → kolom ──
+var LN=Math.log10(20), LX=Math.log10(20000);
+function freqCol(bin){
+  var hz=bin*audioCtx.sampleRate/FFT_SIZE;
+  if(hz<20||hz>20000) return -1;
+  var t=(Math.log10(hz)-LN)/(LX-LN);
+  return Math.max(0,Math.min(cols-1,Math.floor(t*cols)));
+}
+
+// ── render ──
+function loop(){
+  if(!running) return;
+  requestAnimationFrame(loop);
+  frameN++;
+
+  analyser.getByteFrequencyData(freqData);
+  analyser.getByteTimeDomainData(timeData);
+
+  var wf  = detectWF(timeData);
+  var wfc = WFC[wf]||WFC.sine;
+  var e   = energy(freqData);
+  eHist[ePtr%eHist.length]=e; ePtr++;
+  eSmooth = eSmooth*.92+e*.08;
+  var v   = variance();
+  var tRel= 0.025+(1-Math.min(v*100,1))*0.13;
+  release = release*.97+tRel*.03;
+  var atk = Math.min(0.18+v*80,.95);
+
+  // stats
+  if(frameN%8===0){
+    var pb=0,pv=0;
+    for(var b=1;b<freqData.length;b++){if(freqData[b]>pv){pv=freqData[b];pb=b;}}
+    var hz=Math.round(pb*audioCtx.sampleRate/FFT_SIZE);
+    document.getElementById('stat-freq').textContent=(hz>20&&pv>30)?hz+' Hz':'—';
+    document.getElementById('stat-vol').textContent=Math.round(eSmooth*100)+'%';
+    document.getElementById('stat-energy').textContent=v>.006?'Druk':v>.0015?'Matig':'Rustig';
+    document.getElementById('mode-badge').textContent='Waveform: '+(wf==='silence'?'—':wf);
+  }
+
+  // kolom accumulatie
+  var nb=freqData.length;
+  if(!colB||colB.length!==cols){
+    colB=new Float32Array(cols);colH=new Float32Array(cols);
+    colS=new Float32Array(cols);colC=new Float32Array(cols);
+  } else {colB.fill(0);colH.fill(0);colS.fill(0);colC.fill(0);}
+
+  for(var b=0;b<nb;b++){
+    var amp=freqData[b]/255;
+    if(amp<0.018) continue;
+    var c=freqCol(b); if(c<0) continue;
+    colB[c]+=amp; colH[c]+=wfc.h*amp; colS[c]+=wfc.s; colC[c]++;
+  }
+  for(var c=0;c<cols;c++){
+    if(colC[c]>0){
+      colB[c]=Math.min(colB[c]/colC[c],1);
+      colH[c]=colH[c]/((colB[c]*colC[c])+1e-6);
+      colS[c]=colS[c]/colC[c];
+    }
+  }
+
+  // cel update
+  for(var row=0;row<rows;row++){
+    var rf=row/rows;
+    for(var col=0;col<cols;col++){
+      var idx=row*cols+col;
+      var raw=colB[col]*(1-rf*.35);
+      var t=raw>0.04?Math.pow(raw,1.4):0;
+      targetB[idx]=t;
+      if(t>brightness[idx]) brightness[idx]+=(t-brightness[idx])*atk;
+      else                  brightness[idx]+=(t-brightness[idx])*release;
+      cellH[idx]=colH[col]+rf*30-15;
+      cellS[idx]=colS[col];
+    }
+  }
+
+  // teken
+  ctx.fillStyle='rgba(5,5,8,.88)';
+  ctx.fillRect(0,0,canvas.width,canvas.height);
+
+  for(var row=0;row<rows;row++){
+    var y0=row*PS;
+    for(var col=0;col<cols;col++){
+      var b=brightness[row*cols+col];
+      if(b<0.004) continue;
+      var l=28+b*58, a=0.25+b*.75, sz=PS*(.35+b*.65);
+      ctx.fillStyle='hsla('+cellH[row*cols+col]+','+cellS[row*cols+col]+'%,'+l+'%,'+a+')';
+      ctx.fillRect(col*PS+(PS-sz)*.5, y0+(PS-sz)*.5, sz, sz);
+      if(b>.8){
+        ctx.fillStyle='hsla('+cellH[row*cols+col]+','+cellS[row*cols+col]+'%,90%,'+(b*.2)+')';
+        ctx.fillRect(col*PS+(PS-sz)*.5-1,y0+(PS-sz)*.5-1,sz+2,sz+2);
+      }
+    }
+  }
+}
+</script>
+</body>
+</html>
